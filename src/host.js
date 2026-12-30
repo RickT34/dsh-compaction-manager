@@ -31,7 +31,7 @@ export const Config = z.object({
     retainTokens: z.number(),
     headroomTokens: z.number(),
     maxTokens: z.number(),
-    compactionRetries: z.number(),
+    maxPressureFailures: z.number(),
     maxOverflowRetries: z.number(),
     summarizationProvider: z.string(),
     summarizationModel: z.string(),
@@ -79,7 +79,7 @@ async function loadOfficial(logger = console) {
   }
   try {
     const session = await import('@deepseek-ai/dsh-session');
-    out.foldSurface = session.foldSurface;
+    out.foldSurface = (await import('@deepseek-ai/dsh-session-store')).foldSurface;
     out.deriveEventMessage = session.deriveEventMessage;
   } catch (error) {
     logger.warn(`compaction-manager: dsh-session helpers unavailable: ${error.message}`);
@@ -153,6 +153,10 @@ export function apply(ctx, config) {
     logger,
     stats,
     basicOverrides: () => read('basic', {}),
+    needsPressurePipeline(session) {
+      const { pipeline } = resolveFor(session.id);
+      return !isDefaultPipeline(pipeline) && enabledSteps(pipeline, registry).length > 0;
+    },
     summaryPrompt: agent => resolveFor(agent?.session?.id).summaryPrompt,
     runPipeline(pruner, session, original) {
       const resolution = resolveFor(session.id);

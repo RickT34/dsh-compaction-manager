@@ -33,7 +33,7 @@ function deepFreeze(value) {
   return value;
 }
 
-const BASIC_KEYS = ['thresholdRatio', 'headroomTokens', 'retainRatio', 'retainTokens', 'summarizationProvider', 'summarizationModel', 'maxTokens', 'compactionRetries', 'maxOverflowRetries'];
+const BASIC_KEYS = ['thresholdRatio', 'headroomTokens', 'retainRatio', 'retainTokens', 'summarizationProvider', 'summarizationModel', 'maxTokens', 'maxPressureFailures', 'maxOverflowRetries'];
 
 /** Validate panel overrides for compaction-basic; returns a cleaned object. */
 export function cleanBasicOverrides(raw) {
@@ -56,7 +56,7 @@ export function cleanBasicOverrides(raw) {
   int('headroomTokens', 0);
   int('retainTokens', 0);
   int('maxTokens', 1);
-  int('compactionRetries', 0);
+  int('maxPressureFailures', 1);
   int('maxOverflowRetries', 0);
   if (out.retainRatio !== undefined && out.retainTokens !== undefined) throw new Error('retainRatio and retainTokens are mutually exclusive');
   const provider = typeof raw.summarizationProvider === 'string' ? raw.summarizationProvider.trim() : '';
@@ -72,15 +72,46 @@ function mergeBasic(original, overrides) {
   for (const key of BASIC_KEYS) if (overrides[key] !== undefined) merged[key] = overrides[key];
   if (overrides.retainTokens !== undefined) delete merged.retainRatio;
   if (overrides.retainRatio !== undefined) delete merged.retainTokens;
-  if (overrides.headroomTokens !== undefined && overrides.maxTokens === undefined && original.maxTokens === original.headroomTokens) merged.maxTokens = Math.max(1, overrides.headroomTokens);
-  if (merged.retainRatio !== undefined && merged.retainRatio >= merged.thresholdRatio) throw new Error(`retainRatio (${merged.retainRatio}) must be less than thresholdRatio (${merged.thresholdRatio})`);
+  if (overrides.retainRatio !== undefined || overrides.retainTokens !== undefined) merged.retainTail = true;
+  if (overrides.maxTokens !== undefined) merged.minSummaryTokens = Math.min(original.minSummaryTokens, overrides.maxTokens);
+  if (merged.retainTail && merged.retainRatio >= merged.thresholdRatio) throw new Error(`retainRatio (${merged.retainRatio}) must be less than thresholdRatio (${merged.thresholdRatio})`);
   return deepFreeze(merged);
+}
+
+// DSH 0.4 calls pruneSession only for overflow. For custom pipelines, run
+// it before compactPressure measures the surface, including on model switch.
+async function pruneUnderPressure(engine, session, header, signal) {
+  const pruner = engine.ctx.get('toolResultPruner');
+  if (!pruner) return;
+  const { provider, model } = header.config;
+  const info = await engine.ctx.llm.resolveModelInfo(provider, model, signal);
+  signal?.throwIfAborted();
+  const window = info.context?.contextWindow;
+  if (!window) return;
+  // Match resolveTargetPolicy / resolveCompactSpec in compaction-basic.
+  const config = engine.config;
+  const policy = config.modelPolicies.find(p => p.provider === provider && p.model === model);
+  const ratio = policy?.thresholdRatio ?? config.thresholdRatio;
+  const headroom = policy?.headroomTokens ?? config.headroomTokens;
+  const threshold = Math.floor(Math.min(window * ratio, window - headroom));
+  if (headroom >= window || engine.ctx.tokenMeter.measure(session, header).totalTokens < threshold) return;
+  // A surface rewrite must belong to an open turn outside any summary transaction.
+  let summaryEnded = false;
+  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+    const type = session.eventAt(seq)?.type;
+    if (type === 'compaction/end') summaryEnded = true;
+    if (type === 'turn/end' || type === 'session/end-seed' || (type === 'compaction/start' && !summaryEnded)) return;
+    if (type === 'turn/start') {
+      pruner.pruneSession(session);
+      return;
+    }
+  }
 }
 
 /**
  * Install the wrappers.
  * @param modules - { pruner: ToolResultPruner class?, basic: BasicCompactionEngine class? }
- * @param hooks - { runPipeline(pruner, session, original), basicOverrides(), summaryPrompt(agent), logger, stats }
+ * @param hooks - { runPipeline(pruner, session, original), needsPressurePipeline(session), basicOverrides(), summaryPrompt(agent), logger, stats }
  * @returns disposer restoring originals
  */
 export function installIntegration(modules, hooks) {
@@ -135,6 +166,9 @@ export function installIntegration(modules, hooks) {
       wrap(basicProto, 'compactPressure', original => async function compactPressure(agent, header, signal, requireBelowThreshold) {
         const auto = sync(this);
         if (!auto && requireBelowThreshold === true) return null;
+        if (auto && status.pruner && hooks.needsPressurePipeline?.(agent.session)) {
+          await pruneUnderPressure(this, agent.session, header, signal);
+        }
         return original.call(this, agent, header, signal, requireBelowThreshold);
       }),
       wrap(basicProto, 'summarize', original => async function summarize(input, agent, signal) {
@@ -144,7 +178,7 @@ export function installIntegration(modules, hooks) {
           hooks.logger.warn(`compaction-manager: using the official summary prompt: ${error.message}`);
         }
         if (prompt === undefined) return original.call(this, input, agent, signal);
-        return summaryPromptScope.run({ prompt, used: false }, () => original.call(this, input, agent, signal));
+        return summaryPromptScope.run({ prompt }, () => original.call(this, input, agent, signal));
       }),
       wrap(basicProto, 'compactNow', original => function compactNow(agent, signal, sourceCommandId) {
         sync(this);

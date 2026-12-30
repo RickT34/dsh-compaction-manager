@@ -4,20 +4,20 @@ English | [中文](README.zh.md)
 
 **Keep long agent sessions small without asking a model to summarize them.**
 
-In a long DeepSeek Harness session, most of the context is old tool output and tool call arguments: file reads, search results, command logs, whole files passed to `write`. Stock DSH trims only results over 8192 characters, then asks a model to summarize the oldest history. That summary costs an extra request and loses the details the agent may need later.
+In a long DeepSeek Harness session, most of the context is old tool output and tool call arguments: file reads, search results, command logs, whole files passed to `write`. DSH 0.4 can ask a model to summarize the oldest history when context pressure rises. That summary costs an extra request and loses the details the agent may need later.
 
-This plugin adds a model-free stage in front of the summary, and you decide exactly what that stage does: which steps run, in what order, with which thresholds, and for which tools. The steps hide old, bulky, duplicate or failed tool calls and leave a short notice in their place. The notice keeps the call's full description and an id, so the model can call `restore_context` to read the original back. If the steps bring the context under the threshold, the LLM summary does not run at all.
+This plugin adds a model-free stage in front of the summary, and you decide exactly what that stage does: which steps run, in what order, with which thresholds, and for which tools. The steps hide old, bulky, duplicate or failed tool calls and leave a short notice in their place. The notice keeps the call's full description and an id, so the model can call `restore_context` to read the original back. For threshold checks, if the steps bring the context under the threshold, the LLM summary does not run at all.
 
 ![Compaction panel](assets/screenshot-steps-en.png)
 
 ## What you get
 
-- **You define what compaction does.** Stock DSH compaction is fixed: one trim rule, then a summary. Here the compaction that runs is your own list of steps. Pick from six single-purpose methods, put them in any order, use the same method several times with different thresholds or for different tools, and turn steps on and off. Each step's options and tool scope are editable in the panel, and other plugins can add methods of their own.
+- **You define what compaction does.** Here the compaction that runs is your own list of steps. Pick from six single-purpose methods, put them in any order, use the same method several times with different thresholds or for different tools, and turn steps on and off. Each step's options and tool scope are editable in the panel, and other plugins can add methods of their own.
 - **No model calls.** Every step runs locally on the session history, so it adds no requests and no cost.
 - **Nothing is lost.** Hidden content stays in the session log. The model sees what each call was for and can restore any part of it by id.
 - **Tool call arguments, too.** Besides outputs, steps can fold whole tool calls, such as a `write` that carried an entire file, down to a summary or just the call's description.
 - **You define the text, too.** Every method's output is a template. A **Format…** button on each step opens an editor with the available variables, a live preview on sample data, and a preview on a real session, so you can decide exactly what the model sees in place of a hidden call.
-- **Your own summary prompt.** The official LLM summary prompt is hard-coded and asks for English. Here each preset can carry its own prompt, for example to get summaries in Chinese or a different section layout. Without one, the official text is used.
+- **Your own summary prompt.** The official LLM summary prompt is built into DSH. Here each preset can carry its own prompt, for example to get summaries in Chinese or a different section layout. Without one, the official text is used.
 - **Presets to start from.** Presets modeled on Magic Compact and OpenCode DCP, plus an aggressive one, fill in the steps for you; edit them afterwards. Save your own step lists as presets, and import or export them as JSON to share.
 - **Per session, too.** Each session's Compaction tab can switch that session, and the subagents it starts, to any preset.
 - **See it before it happens.** Each session gets a **Compaction** tab showing every change the steps would make, with the text before and after and the estimated tokens saved. **Compact now** applies them.
@@ -30,7 +30,7 @@ On a long session (about 364k estimated tokens, 220 tool results), the Aggressiv
 
 ## Install
 
-Requires DeepSeek Harness `>=0.2.2-rc.1 <0.3.0`.
+Plugin 0.5.0 targets DeepSeek Harness `>=0.4.0-rc.2 <0.5.0-0` and Node.js `^24.22.3 || >=26.13.1`. Tested with DSH `0.4.0-rc.2`. To use the current source before npm publication, run `dsh plugin --profile web add github:RickT34/dsh-compaction-manager`.
 
 ```sh
 dsh plugin --profile web add dsh-compaction-manager
@@ -45,10 +45,10 @@ After installing:
 
 ## How compaction runs
 
-DSH compacts when a request would exceed the threshold, when the provider reports a context overflow, or when you switch models. With this plugin installed, compaction runs in two stages:
+DSH compacts when a request would exceed the threshold, when the provider reports a context overflow, or when you switch models. The default pipeline follows DSH 0.4. It calls the official session pruner on overflow and leaves ordinary pressure checks unchanged. With custom steps enabled, the following stages apply.
 
 1. **Steps.** The enabled steps run in order. Each step rewrites some old tool results or tool call groups and never calls a model.
-2. **LLM summary.** If the context is still over the threshold, `compaction-basic` replaces the oldest history with a model-written summary. This stage is always last. Its settings are in the panel (see [Panel settings](#panel-settings)), and its prompt belongs to the preset (see [LLM summary prompt](#llm-summary-prompt)).
+2. **LLM summary.** During pressure and model-switch checks, DSH measures the context again after the steps and skips the summary if it fits. Provider-reported overflow can still force a summary. When needed, `compaction-basic` replaces the oldest history with a model-written summary. This stage is always last. Its settings are in the panel (see [Panel settings](#panel-settings)), and its prompt belongs to the preset (see [LLM summary prompt](#llm-summary-prompt)).
 
 Notices left by the steps keep the call's `description` argument in full and carry an id. Head/tail trim is the exception: it leaves the call untouched and adds an id only when **Include recall id** is on. While any enabled step leaves ids, the model gets a `restore_context` tool that returns the original content for an id.
 
@@ -152,7 +152,7 @@ Templates cannot run code. Two safeguards apply to custom formats as they do to 
 
 ## LLM summary prompt
 
-When `compaction-basic` writes a summary, it replays the span being compacted to the summary model unchanged (same system prompt, tools and messages, so the prompt cache still hits) and appends one user message with the instruction. The official instruction asks for an English checkpoint with eight fixed sections. The reply is wrapped in `<compacted-summary>` and replaces the compacted history.
+When `compaction-basic` writes a summary, it replays the span being compacted to the summary model and appends one user message with the instruction. The official instruction asks for a concise handoff covering progress, constraints, next steps and essential references. The reply is wrapped in `<compacted-summary>` and replaces the compacted history.
 
 **Summary prompt** on the **LLM summary** row at the end of the step list edits that instruction. The editor starts with the official text; leaving it blank, or changing it back to the official text, means the official prompt. **Apply** puts it in the draft and the page's **Save** makes it live: the next LLM summary uses it, with no restart.
 
@@ -169,7 +169,9 @@ Under the hood, the plugin marks the session's prompt for the duration of `summa
 ## Panel settings
 
 - **Compaction steps and order**: presets, custom presets, the step list, and the LLM summary prompt. You can add, remove, reorder, enable and configure steps, and edit each step's output format. **Save** applies the steps at the next compaction; no restart is needed.
-- **Automatic compaction (compaction-basic)**: automatic compaction on or off, `thresholdRatio`, `retainRatio` or `retainTokens`, `headroomTokens`, summary `maxTokens`, summary retries, overflow recoveries, and the summary provider and model. A blank field keeps the official value, and the placeholder shows the value in effect. Turning automatic compaction off also stops overflow recovery; `/compact` still works.
+DSH 0.4 defaults to a 0.9 threshold, 32768 tokens of headroom and a 65536-token summary cap. Setting either retention field enables `retainTail`. Leave both blank to inherit the host policy. The old `compactionRetries` setting is ignored. `maxPressureFailures` controls when repeated failures pause automatic pressure summaries (default 3).
+
+- **Automatic compaction (compaction-basic)**: automatic compaction on or off, `thresholdRatio`, `retainRatio` or `retainTokens`, `headroomTokens`, summary `maxTokens`, `maxPressureFailures`, overflow recoveries, and the summary provider and model. A blank field keeps the official value, and the placeholder shows the value in effect. Turning automatic compaction off also stops overflow recovery; `/compact` still works.
 - **Recall tool restore_context**: *Auto* offers the tool only while an enabled step leaves ids. *Always* and *Never* override that.
 - **Recent runs**: the last 20 pipeline runs, with the number of changes per step and the estimated tokens saved.
 
@@ -259,8 +261,8 @@ export function apply(ctx) {
 
 ```sh
 npm run link-dsh   # link the DSH packages the tests need from the local dsh installation
-npm test           # node --test test/*.test.mjs
 npm run build      # regenerate dist/client.js from src/client/*.js
+npm test           # node --test test/*.test.mjs
 ```
 
 | Path | Contents |

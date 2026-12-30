@@ -330,7 +330,7 @@ function PipelineEditor({ pipeline, summaryPrompt, official, promptMax, methods,
 /** '' stands for the official prompt, so a text equal to it is stored as ''. */
 function promptValue(text, official) {
   const normalized = String(text).replace(/\r\n?/g, '\n');
-  return normalized.trim() === '' || normalized.trim() === official ? '' : normalized;
+  return normalized.trim() === '' || normalized.trim() === official.trim() ? '' : normalized;
 }
 
 function SummaryPromptDialog({ value, official, max, t, onApply, onClose }) {

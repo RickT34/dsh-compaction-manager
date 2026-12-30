@@ -5,7 +5,7 @@ const BASIC_FIELDS = [
   ['retainTokens', 'retainTokensHint'],
   ['headroomTokens', 'headroomTokensHint'],
   ['maxTokens', 'maxTokensHint'],
-  ['compactionRetries', 'compactionRetriesHint'],
+  ['maxPressureFailures', 'maxPressureFailuresHint'],
   ['maxOverflowRetries', 'maxOverflowRetriesHint'],
 ];
 

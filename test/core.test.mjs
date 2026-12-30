@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeSession, bareP, meter, Session, SessionId, foldSurface, deriveEventMessage } from './helpers.mjs';
+import { makeSession, bareP, meter, detachedSession, foldSurface, deriveEventMessage } from './helpers.mjs';
 import { buildView, resolveOptions, normalizeCandidates, RECALL_TOOL } from '../src/core.js';
 import { trimHeadTail, omitOutput, foldCalls } from '../src/methods.js';
 import { BUILTIN_PRESETS, DEFAULT_PIPELINE } from '../src/presets.js';
@@ -102,7 +102,7 @@ test('fold-calls folds big write arguments and survives replay', () => {
   const events = s.snapshotEvents();
   const fold = foldSurface(events);
   assert.deepEqual(fold.nodes, [...s.surface.nodes]);
-  const restored = Session.create(SessionId('copy'), events);
+  const restored = detachedSession('copy', events);
   assert.equal(visible(restored), visible(s));
   // recall from a detached snapshot
   const access = snapshotAccessor(events, fold, deriveEventMessage);

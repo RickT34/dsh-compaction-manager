@@ -33,7 +33,8 @@ const dispose = ctx => { for (const fn of ctx.effects) if (typeof fn === 'functi
 
 const engineConfig = {
   thresholdRatio: 0.8, headroomTokens: 1000, retainRatio: 0.16, summarizationProvider: '', summarizationModel: '',
-  maxTokens: 1000, compactionRetries: 1, maxOverflowRetries: 1, modelPolicies: [], auto: true,
+  summaryToolResultLimits: { thresholdChars: 2048, headChars: 1536, tailChars: 448 },
+  maxTokens: 1000, minSummaryTokens: 1000, maxPressureFailures: 3, maxOverflowRetries: 1, modelPolicies: [], auto: true,
 };
 
 /**
@@ -44,8 +45,10 @@ function engineWith(listener) {
   const sent = [];
   const engine = Object.create(BasicCompactionEngine.prototype);
   engine.config = engineConfig;
+  engine.answeredRoute = Promise.resolve({ stateOf: () => null });
   engine.ctx = {
     llm: {
+      async resolveModelInfo() { return {}; },
       stream(options) {
         const adapter = async function* () {
           sent.push({ purpose: options.purpose, sessionId: options.sessionId, messages: options.messages });
@@ -62,7 +65,7 @@ const agentFor = sessionId => ({
   options: { provider: 'p', model: 'm' },
   session: { id: sessionId, requestHeader: () => undefined, toolHistory: () => [], header: {} },
 });
-const input = { messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }] };
+const input = { inputTokens: 8, messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }] };
 const lastText = record => record.messages.at(-1).content[0].text;
 
 test('the bundled official prompt matches the installed compaction-basic', async () => {
@@ -130,6 +133,27 @@ test('the summary prompt follows the session preset, its parent, or the global s
   const { engine, sent } = engineWith();
   await engine.summarize(input, agentFor('a'));
   assert.equal(lastText(sent[0]), OFFICIAL_SUMMARY_PROMPT);
+});
+
+test('custom summary instructions survive fallback from the answered to the selected model', async () => {
+  const ctx = fakeCtx();
+  host.apply(ctx, host.Config({ summaryPrompt: 'Keep the decisions' }));
+  try {
+    const { engine, sent } = engineWith(ctx.listeners.get('llm/stream').fn);
+    engine.ctx.logger = ctx.logger;
+    engine.answeredRoute = Promise.resolve({ stateOf: () => ({ provider: 'p', model: 'old' }) });
+    const stream = engine.ctx.llm.stream;
+    engine.ctx.llm.stream = async function* (options) {
+      for await (const event of stream(options)) {
+        if (options.model === 'old') throw new Error('model unavailable');
+        yield event;
+      }
+    };
+    const agent = { ...agentFor('retry'), model: { current: () => ({ provider: 'p', model: 'new' }) } };
+    const result = await engine.summarize(input, agent);
+    assert.equal(result.model, 'new');
+    assert.deepEqual(sent.map(lastText), ['Keep the decisions', 'Keep the decisions']);
+  } finally { dispose(ctx); }
 });
 
 test('presets save, export, and import their summary prompt', async () => {

@@ -26,7 +26,7 @@ export function liveAccessor(session) {
 
 /**
  * @param events - complete contiguous log starting at seq 0.
- * @param fold - result of dsh-session foldSurface(events, projections).
+ * @param fold - result of dsh-session-store foldSurface(events, projections).
  * @param derive - dsh-session deriveEventMessage.
  */
 export function snapshotAccessor(events, fold, derive) {

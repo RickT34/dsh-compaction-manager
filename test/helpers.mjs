@@ -1,6 +1,10 @@
 // DSH packages resolve through node_modules; run `npm run link-dsh` once to
 // link them from the local DeepSeek Harness installation.
-export const { Session, SessionId, foldSurface, deriveEventMessage } = await import('@deepseek-ai/dsh-session');
+import { SessionId, buildSessionHeader } from '@deepseek-ai/dsh-session';
+import { Session } from '@deepseek-ai/dsh-session-store';
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data';
+export { deriveEventMessage } from '@deepseek-ai/dsh-session';
+export { foldSurface } from '@deepseek-ai/dsh-session-store';
 export const { ToolResultPruner } = await import('@deepseek-ai/dsh-compaction-tool-result-pruner');
 
 export const meter = { estimateMessage: m => Math.ceil(JSON.stringify(m.content).length / 4) + 4 };
@@ -8,9 +12,14 @@ export const meter = { estimateMessage: m => Math.ceil(JSON.stringify(m.content)
 let n = 0;
 const id = () => `m${++n}`;
 
+export function detachedSession(id, events = []) {
+  const data = new ArraySessionData({ header: buildSessionHeader(SessionId(id)), events: [...events], inheritedEventCount: 0 });
+  return Session.fromData(data, { mode: events.length ? 'restore' : 'create' });
+}
+
 /** Build a session with `turns` of tool use. spec: [{ name, args, result, error }] per turn. */
 export function makeSession(turns) {
-  const s = Session.create(SessionId('test-session'));
+  const s = detachedSession('test-session');
   s.append('system/message', { turn: 1, step: 1, message: { role: 'system', content: [{ type: 'text', text: 'sys' }], source: { kind: 'system-prompt' }, id: id() } }, { surfaceOp: 'append' });
   let t = 0;
   for (const calls of turns) {

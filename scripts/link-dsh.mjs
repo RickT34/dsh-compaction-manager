@@ -22,7 +22,7 @@ function findDsh() {
 const dsh = findDsh();
 const scope = join(dsh, 'node_modules/@deepseek-ai');
 if (!existsSync(scope)) throw new Error(`DSH installation not found at ${dsh}`);
-const packages = ['schemastery', 'cosmokit', 'dsh-session', 'dsh-compaction-basic', 'dsh-compaction-tool-result-pruner'];
+const packages = ['schemastery', 'dsh-session', 'dsh-session-store', 'dsh-session-data', 'dsh-compaction-basic', 'dsh-compaction-tool-result-pruner'];
 for (const name of packages) {
   const target = join(scope, name);
   const link = join(root, 'node_modules/@deepseek-ai', name);

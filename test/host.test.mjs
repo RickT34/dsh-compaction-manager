@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import z from '@deepseek-ai/schemastery';
+import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic';
 import { makeSession, meter, bareP, ToolResultPruner } from './helpers.mjs';
 
 const host = await import('../src/host.js');
@@ -89,6 +90,67 @@ test('configured pipeline runs inside the pruner hook; preview and restore work'
   } finally {
     for (const fn of ctx.effects) if (typeof fn === 'function') fn();
   }
+});
+
+test('stored sessions preview through session-store without becoming live', async () => {
+  const ctx = fakeCtx();
+  const session = makeSession([[{ name: 'bash', args: {}, result: 'x'.repeat(12000) }]]);
+  const snapshot = { session: session.header, events: session.snapshotEvents() };
+  const get = ctx.get;
+  ctx.get = key => key === 'sessionQuery' ? { readSession: async () => snapshot } : get(key);
+  host.apply(ctx, host.Config({}));
+  try {
+    const preview = await call(ctx, 'preview', { sessionId: session.id });
+    assert.equal(preview.ok, true, JSON.stringify(preview));
+    assert.equal(preview.value.toolResults, 1);
+    assert.ok(preview.value.afterTokens < preview.value.beforeTokens);
+    assert.equal(ctx.liveSessions.size, 0);
+  } finally {
+    for (const fn of ctx.effects) fn();
+  }
+});
+
+test('custom steps run at the routed pressure threshold before DSH remeasures', async () => {
+  const ctx = fakeCtx();
+  const header = { config: { provider: 'p', model: 'm' } };
+  const engine = Object.create(BasicCompactionEngine.prototype);
+  const pruner = bareP();
+  let total = 49999;
+  engine.ctx = {
+    get: key => key === 'toolResultPruner' ? pruner : undefined,
+    llm: { resolveModelInfo: async () => ({ context: { contextWindow: 100000 } }) },
+    tokenMeter: { measure: session => ({ totalTokens: session.surface.replaceGeneration ? 100 : total }) },
+  };
+  engine.config = {
+    thresholdRatio: 0.9, headroomTokens: 10000, maxTokens: 65536, minSummaryTokens: 16384,
+    summarizationProvider: '', summarizationModel: '', summaryToolResultLimits: { thresholdChars: 2048, headChars: 1536, tailChars: 448 },
+    modelPolicies: [{ ...header.config, thresholdRatio: 0.5 }],
+  };
+  const original = engine.config;
+  host.apply(ctx, host.Config({
+    basic: { retainTokens: 10, maxTokens: 4096, maxPressureFailures: 2 },
+    pipeline: [{ id: 'trim', method: 'trim-head-tail', options: { recallHint: true } }],
+  }));
+  try {
+    assert.equal((await call(ctx, 'validate', { basic: { maxPressureFailures: 0 } })).ok, false);
+    for (const switched of [false, true]) {
+      const session = makeSession([[{ name: 'bash', args: {}, result: 'x'.repeat(12000) }]]);
+      session.append('turn/start', { turn: 2 });
+      total = 49999;
+      const run = () => engine.compactPressure({ session }, header, new AbortController().signal, switched);
+      assert.equal(await run(), null);
+      assert.equal(session.surface.replaceGeneration, 0);
+      total++;
+      assert.equal(await run(), null);
+      assert.equal(session.surface.replaceGeneration, 1);
+      assert.equal(engine.config.retainTail, true);
+      assert.equal(engine.config.minSummaryTokens, 4096);
+      assert.equal(engine.config.maxPressureFailures, 2);
+    }
+  } finally {
+    for (const fn of ctx.effects) fn();
+  }
+  assert.equal(engine.config, original);
 });
 
 test('compact-now queues and runs at the next pre-step inside the turn', async () => {
